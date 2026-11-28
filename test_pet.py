@@ -612,6 +612,236 @@ class MiniGames(unittest.TestCase):
         self.assertEqual(pet["coins"], P.GAME_COIN_CAP + 6)
 
 
+class MoreMiniGames(unittest.TestCase):
+    def test_memory_game_shows_then_accepts_input(self):
+        import games
+        g = games.MemoryGame(rng=Always())               # every hop is spot 0
+        self.assertEqual(g.lit, 0)
+        self.assertIsNone(g.press(0))                    # too early
+        for _ in range(len(g.sequence) * g.HOP_STEPS):
+            g.step()
+        self.assertEqual(g.phase, "input")
+        self.assertTrue(g.press(0))
+        self.assertTrue(g.press(0))                      # pattern complete: next round is longer
+        self.assertEqual((g.rounds, len(g.sequence), g.phase), (1, 3, "show"))
+
+    def test_memory_game_ends_on_a_mistake_or_after_the_last_round(self):
+        import games
+        g = games.MemoryGame(rng=Always())
+        g.phase = "input"
+        self.assertFalse(g.press(2))
+        self.assertTrue(g.done)
+        g = games.MemoryGame(rng=Always())
+        for _ in range(g.MAX_ROUNDS):
+            g.phase, g.pos = "input", 0
+            for _ in g.sequence:
+                g.press(0)
+        self.assertTrue(g.done)
+        self.assertEqual(g.rounds, g.MAX_ROUNDS)
+
+    def test_seek_game_points_fall_with_each_guess(self):
+        import games
+        g = games.SeekGame(rng=Always())                 # hiding at spot 0
+        self.assertFalse(g.guess(1))
+        self.assertFalse(g.guess(1))                     # repeats don't count
+        self.assertEqual(len(g.tried), 1)
+        self.assertTrue(g.guess(0))
+        self.assertEqual((g.done, g.points), (True, 2))           # found on the second guess
+        g = games.SeekGame(rng=Always())
+        for spot in (1, 2, 3):
+            g.guess(spot)
+        self.assertEqual((g.done, g.found, g.points), (True, False, 0))
+
+    def test_favorite_spot_is_where_she_hides_most_often(self):
+        import games
+        rng = random.Random(1)
+        counts = [0] * 4
+        for _ in range(2000):
+            counts[games.SeekGame(favorite=2, rng=rng).hidden] += 1
+        self.assertEqual(counts.index(max(counts)), 2)
+        self.assertTrue(all(c > 0 for c in counts))
+
+    def test_mole_game(self):
+        import games
+        g = games.MoleGame(rng=Always())                 # a mole pops up every step at the first free hole
+        g.step()
+        self.assertIn(0, g.up)
+        self.assertTrue(g.whack(0))
+        self.assertEqual(g.score, 1)
+        self.assertFalse(g.whack(3))                     # empty hole costs a point
+        self.assertEqual(g.score, 0)
+        self.assertFalse(g.whack(3))
+        self.assertEqual(g.score, 0)                     # never negative
+
+    def test_moles_duck_away_and_game_ends(self):
+        import games
+        g = games.MoleGame(rng=Always())
+        g.step()
+        for _ in range(g.DURATION):
+            g.step()
+        self.assertTrue(g.done)
+        self.assertLessEqual(len(g.up), g.MAX_UP)
+        self.assertEqual(g.score, 0)
+        self.assertEqual(games.MoleGame(rng=Never()).seconds_left, 18)
+
+    def test_hilo_game(self):
+        import games
+        g = games.HiLoGame(rng=Always())                 # every number is 1, so ties
+        self.assertTrue(g.guess("h"))
+        self.assertTrue(g.guess("l"))                    # a tie counts as right either way
+        self.assertFalse(g.guess("x"))                   # not a real guess
+        self.assertEqual(g.round, 2)
+        for _ in range(5):
+            g.guess("h")
+        self.assertTrue(g.done)
+        self.assertEqual(g.wins, g.ROUNDS)
+        g = games.HiLoGame(rng=random.Random(0))
+        g.current = 10
+        g.guess("h")
+        self.assertEqual(g.last[3], g.last[2] >= 10)
+
+    def test_new_game_rewards(self):
+        pet = make(coins=0, happiness=50.0)
+        self.assertIn("remembered 4 hop patterns", P.finish_memory(pet, 4))
+        self.assertEqual(pet["coins"], 4)
+        self.assertIn("lost track", P.finish_memory(make(), 0))
+        pet = make(coins=0)
+        self.assertIn("Well spotted! (+6 coins)", P.finish_seek(pet, 3))
+        self.assertEqual(pet["coins"], 6)
+        self.assertIn("Better luck", P.finish_seek(make(), 0))
+        pet = make(coins=0)
+        self.assertIn("bonked 9 moles and earned 3 coins", P.finish_moles(pet, 9))
+        self.assertIn("didn't bonk", P.finish_moles(make(), 0))
+        pet = make(coins=0)
+        self.assertIn("4 out of 5", P.finish_hilo(pet, 4))
+        self.assertEqual(pet["coins"], 4)
+
+    def test_new_games_share_the_daily_coin_cap(self):
+        pet = make(coins=0)
+        t = 1_700_000_000
+        P.finish_seek(pet, 3, now=t)
+        P.finish_moles(pet, 60, now=t)
+        msg = P.finish_hilo(pet, 5, now=t)
+        self.assertEqual(pet["coins"], P.GAME_COIN_CAP)
+        self.assertIn("limit", msg)
+
+
+class EventsAndGifts(unittest.TestCase):
+    def _day(self, month, weather):
+        """A timestamp (noon) in the given month whose weather is the one we want."""
+        import datetime
+        for day in range(1, 28):
+            t = datetime.datetime(2025, month, day, 12).timestamp()
+            if P.conditions(t)[1] == weather:
+                return t
+        self.fail("no such day")
+
+    def test_trait_events_are_in_the_pool(self):
+        for trait, ev in (("greedy", P._ev_pantry), ("bouncy", P._ev_binky),
+                          ("tidy", P._ev_selfgroom), ("clingy", P._ev_doorwait)):
+            self.assertIn(ev, P.event_pool(make(trait=trait)))
+        self.assertNotIn(P._ev_pantry, P.event_pool(make(trait="tidy")))
+
+    def test_weather_season_and_night_events(self):
+        rainy = self._day(4, "rainy")
+        self.assertIn(P._ev_raindrops, P.event_pool(make(), rainy))
+        self.assertNotIn(P._ev_snow, P.event_pool(make(), rainy))
+        self.assertIn(P._ev_snow, P.event_pool(make(), self._day(1, "snowy")))
+        self.assertIn(P._ev_leaves, P.event_pool(make(), self._day(10, "clear")))
+        self.assertIn(P._ev_flowers, P.event_pool(make(), self._day(7, "clear")))
+        self.assertNotIn(P._ev_leaves, P.event_pool(make(), self._day(7, "clear")))
+        import datetime
+        late = datetime.datetime(2025, 7, 10, 23).timestamp()
+        self.assertIn(P._ev_stars, P.event_pool(make(), late))
+        self.assertNotIn(P._ev_stars, P.event_pool(make(), self._day(7, "clear")))
+
+    def test_owned_things_unlock_events(self):
+        pool = P.event_pool(make(inventory={"tunnel": 1, "hay bale": 1}, hat="bow"))
+        for ev in (P._ev_tunnel, P._ev_hay, P._ev_showoff):
+            self.assertIn(ev, pool)
+        self.assertNotIn(P._ev_tunnel, P.event_pool(make()))
+
+    def test_thunder_scares_wary_rabbits_most(self):
+        wary, devoted = make(trust=5.0, happiness=50.0), make(trust=80.0, happiness=50.0)
+        P._ev_thunder(wary)
+        P._ev_thunder(devoted)
+        self.assertEqual(wary["happiness"], 40)
+        self.assertEqual(devoted["happiness"], 50)
+        self.assertGreater(devoted["trust"], 80)
+
+    def test_lost_toy_comes_back(self):
+        pet = make(inventory={"ball": 1})
+        self.assertIn(P._ev_lost_toy, P.event_pool(pet))
+        P._ev_lost_toy(pet)
+        self.assertFalse(P.has(pet, "ball"))
+        pool = P.event_pool(pet)
+        self.assertIn(P._ev_found_toy, pool)
+        self.assertNotIn(P._ev_lost_toy, pool)
+        self.assertIn("lost", P.buy(make(coins=50, lost_toy="ball"), "ball"))   # can't rebuy a lost toy
+        P._ev_found_toy(pet)
+        self.assertTrue(P.has(pet, "ball"))
+        self.assertIsNone(pet["lost_toy"])
+        self.assertNotIn(P._ev_found_toy, P.event_pool(pet))
+
+    def test_rare_events_reward_and_are_rare(self):
+        pet = make(coins=0)
+        P._ev_buried_coin(pet)
+        P._ev_butterfly(pet)
+        self.assertEqual(pet["coins"], 3)
+        self.assertEqual(sum(pet["collection"].values()), 2)
+        pet = make(coins=0)
+        self.assertIn("mysterious parcel", P._ev_parcel(pet, Always()))
+        self.assertEqual(sum(pet["collection"].values()), 1)
+        self.assertGreater(pet["coins"], 0)
+
+        class Rare(Never):          # the event roll succeeds, then the rarity roll too
+            def __init__(self): self.rolls = iter([0.0, 0.99])
+            def random(self): return next(self.rolls, 1.0)
+        pet = make(coins=0)
+        _, notes = P.catch_up(pet, now=1 * H, rng=Rare())
+        self.assertEqual(len(notes), 1)
+        self.assertEqual(pet["coins"], 3)               # the first rare event: a buried coin
+
+    def test_gifts_follow_the_season_and_trust(self):
+        rng = Always()
+        pet = make(trust=100.0)
+        self.assertEqual(P._pick_gift(pet, rng, "winter")[0], "a dandelion")
+        names = lambda season: [g[0] for g in P.GIFTS + P.SEASONAL_GIFTS[season] if g[3] <= 100]
+        self.assertIn("a snowflake charm", names("winter"))
+        self.assertNotIn("a snowflake charm", names("summer"))
+        for gift in ("an acorn crown", "a moonstone"):
+            self.assertNotIn(gift, [g[0] for g in P.GIFTS if g[3] <= 10])
+
+    def test_completing_a_set_pays_once_and_unlocks_a_hat(self):
+        label, things, coins, hat = P.COLLECTION_SETS["seasons"]
+        pet = make(coins=0, collection={t: 1 for t in things[:-1]})
+        self.assertEqual(P.check_sets(pet), [])
+        P.add_to_collection(pet, things[-1])
+        notes = P.check_sets(pet)
+        self.assertEqual(len(notes), 1)
+        self.assertEqual(pet["coins"], coins)
+        self.assertTrue(P.has(pet, hat))
+        self.assertEqual(P.check_sets(pet), [])          # only once
+        self.assertEqual(pet["coins"], coins)
+        P.wardrobe(pet)
+        self.assertEqual(pet["hat"], hat)
+
+    def test_catch_up_reports_completed_sets(self):
+        _, things, _, _ = P.COLLECTION_SETS["treasures"]
+        pet = make(collection={t: 1 for t in things})
+        _, notes = P.catch_up(pet, now=1, rng=Never())
+        self.assertTrue(any("Treasures set" in n for n in notes))
+        self.assertIn("treasures", pet["sets_done"])
+
+    def test_old_saves_get_new_fields(self):
+        old = {"name": "Old", "born": 0, "last_seen": 0, "hunger": 50.0, "happiness": 50.0,
+               "energy": 50.0, "cleanliness": 50.0, "health": 100.0, "version": 2,
+               "trait": "greedy", "favorite": "hay", "history": [], "stage": "kit"}
+        P.upgrade(old)
+        self.assertIsNone(old["lost_toy"])
+        self.assertEqual(old["sets_done"], [])
+
+
 try:
     import thumptty as rabbit
 except ImportError:
@@ -635,11 +865,150 @@ class Messages(unittest.TestCase):
         s.update(80)
         self.assertEqual(s.msg, "second")   # ...which comes back afterwards
 
+    def test_new_games_open_play_and_finish_from_the_play_menu(self):
+        s = rabbit.Scene(make(coins=0))
+        for key, overlay in (("4", "memory"), ("5", "seek"), ("6", "moles"), ("7", "hilo")):
+            s.overlay = "play"
+            s._overlay_key(ord(key), key)
+            self.assertEqual(s.overlay, overlay)
+            title, lines = {"memory": s._memory_lines, "seek": s._seek_lines,
+                            "moles": s._mole_lines, "hilo": s._hilo_lines}[overlay]()
+            self.assertTrue(title and lines)
+            s._overlay_key(ord("q"), "q")
+            self.assertIsNone(s.overlay)
+        s.overlay = "play"
+        s._overlay_key(ord("7"), "7")
+        for _ in range(5):
+            s._overlay_key(ord("h"), "h")
+        self.assertIsNone(s.overlay)
+        self.assertIn("out of 5", s.msg)
+
+    def test_about_screen_handles_reward_hats_and_sets(self):
+        s = rabbit.Scene(make(inventory={"seasons wreath": 1}, hat="seasons wreath",
+                              collection={"a pinecone": 1}))
+        title, lines = s._about_lines(80)
+        text = " ".join(lines)
+        self.assertIn("seasons wreath", text)
+        self.assertIn("Seasons 1/4", text)
+        self.assertIn(rabbit.HAT_ART["seasons wreath"][0], "oOo")
+        for hat in P.REWARD_HATS:
+            self.assertIn(hat, rabbit.HAT_ART)
+
     def test_long_gaps_and_idle_count_as_away(self):
         pet = make(last_seen=1000)
         self.assertFalse(rabbit._away(pet, 1001, last_key=1000))
         self.assertTrue(rabbit._away(pet, 1000 + 601, last_key=1000 + 600))   # laptop slept
         self.assertTrue(rabbit._away(pet, 1001, last_key=1000 - 1801))         # left open, no keys
+
+
+class StubScreen:
+    def __init__(self, rows=30, cols=58):
+        self.size = (rows, cols)
+
+    def getmaxyx(self):
+        return self.size
+
+    def erase(self):
+        pass
+
+    refresh = erase
+
+    def addstr(self, *args):
+        pass
+
+
+@unittest.skipIf(rabbit is None, "curses not available")
+class Animation(unittest.TestCase):
+    def test_poses_keep_the_sprite_size(self):
+        for stage in ("kit", "juvenile", "adult"):
+            rows = len(rabbit.sprite(stage, "o.o"))
+            for pose in (None, "crouch", "droop", "loaf", "stretch"):
+                self.assertEqual(len(rabbit.sprite(stage, "o.o", pose=pose)), rows)
+        self.assertIn("|", rabbit.sprite("adult", "o.o", twitch="r")[0])
+
+    def test_game_events_are_reported(self):
+        import games as G
+        g = G.MoleGame(Always())
+        g.events.clear()
+        g.step()
+        g.whack(0)
+        g.whack(3)
+        self.assertEqual([k for k, _ in g.events], ["hit", "miss"])
+
+    def test_effects_follow_events(self):
+        pet = make(hunger=100, happiness=100, energy=100, cleanliness=100, trust=50)
+        P.EFFECTS.clear()
+        P.catch_up(pet, now=pet["last_seen"] + 2 * H, rng=Always())
+        self.assertTrue(set(P.EFFECTS) <= set(P.EVENT_EFFECTS.values()))
+        P.EFFECTS.clear()
+
+    def test_errand_hide_and_sleep_reset(self):
+        s = rabbit.Scene(make(inventory={"tunnel": 1}))
+        s.update(80)
+        s._effect("tunnel")
+        for _ in range(400):
+            s.update(80)
+            if s.hide:
+                break
+        self.assertGreater(s.hide, 0)
+        s.pet["sleeping"] = True
+        s.update(80)
+        self.assertEqual((s.hide, s.errand), (0, None))
+
+    def test_stat_changes_show_up_and_expire(self):
+        s = rabbit.Scene(make(hunger=40))
+        s.update(80)
+        s.pet["hunger"] = 70
+        s.update(80)
+        self.assertEqual(s.deltas["hunger"][0], 30)
+        for _ in range(30):
+            s.update(80)
+        self.assertNotIn("hunger", s.deltas)
+
+    def test_menu_transition_runs_and_ends(self):
+        s = rabbit.Scene(make())
+        s.update(80)
+        s.overlay = "shop"
+        s.update(80)
+        self.assertEqual(s.trans, rabbit.TRANS_FRAMES)
+        for _ in range(rabbit.TRANS_FRAMES):
+            s.update(80)
+        self.assertEqual(s.trans, 0)
+
+    def test_seek_shows_the_reveal_before_paying(self):
+        pet = make(coins=0)
+        s = rabbit.Scene(pet)
+        s.overlay = "play"
+        s._overlay_key(ord("5"), "5")
+        s.game.hidden = 2
+        s._overlay_key(ord("3"), "3")
+        self.assertEqual(s.overlay, "seek")
+        self.assertGreater(s.reveal, 0)
+        self.assertEqual(pet["coins"], 0)
+        s._overlay_key(ord("x"), "x")           # any key skips the reveal
+        self.assertIsNone(s.overlay)
+        self.assertGreater(pet["coins"], 0)
+
+    def test_every_screen_draws_at_minimum_size(self):
+        scr = StubScreen()
+        pet = make(stage="adult", hat="treasure circlet", friend={"name": "Bun", "arrived": 0},
+                   inventory={"tunnel": 1, "hay bale": 1}, lost_toy="ball")
+        s = rabbit.Scene(pet)
+        s.weather = "snowy"
+        s.snow = 2.0
+        for effect in ("thunder", "butterfly", "coin", "parcel", "groom", "tunnel", "hay"):
+            P.EFFECTS.append(effect)
+            for _ in range(60):
+                s.update(58)
+                s.draw(scr)
+        for key in "234567":
+            s.overlay = "play"
+            s._overlay_key(ord(key), key)
+            for i in range(120):
+                s.update(58)
+                s.draw(scr)
+                if i % 4 == 0:
+                    s._overlay_key(ord("1"), "1")
 
 
 if __name__ == "__main__":

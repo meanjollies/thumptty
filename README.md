@@ -60,10 +60,27 @@ and favorite time of day.
 | Where | Keys |
 |-------|------|
 | Shop | `1`–`9`, `0` to buy; `b`, `q` or `Esc` to close |
-| Play menu | `1` free play, `2` carrot catch, `3` which paw; `p`, `q` or `Esc` to cancel |
+| Play menu | `1` free play, `2` carrot catch, `3` which paw, `4` memory hops, `5` hide and seek, `6` mole bonk, `7` higher or lower; `p`, `q` or `Esc` to cancel |
 | Carrot catch | `a`/`d` or arrow keys to move; `q` or `Esc` to stop |
 | Which paw? | `1`, `l` or left arrow; `2`, `r` or right arrow; `q` or `Esc` to stop |
 | About screen | any key to close |
+
+### Graphics and animation
+
+- **Poses:** she crouches before and after a hop, flattens her ears, loafs when
+  tired or asleep, droops her ears when sad or ill, and stretches or wiggles her
+  nose now and then. Older rabbits do the full-length stretch and loaf.
+- **Events are acted out:** she trots to her tunnel and hides, runs to the hay,
+  runs to a toy she found, trembles in thunder (with a lightning flash), watches
+  butterflies, and gets parcels dropped in the yard. A lost toy is shown lying
+  in the yard.
+- **Sky and weather:** the sun and moon cross the sky with the time of day,
+  raindrops splash, snow piles up, and the seasons wreath and treasure circlet
+  sparkle.
+- **Games:** memory hops, moles and hide and seek are drawn in the yard. Hide and
+  seek reveals where she was before paying out.
+- **Menus** wipe in, stats show a `+`/`-` when they change, and bars that are
+  nearly empty blink.
 
 ## How it works
 
@@ -140,6 +157,32 @@ A sick rabbit slowly loses health. You can:
 - **Carrot catch:** 15 seconds of catching falling carrots (+1 point) and
   dodging rotten ones (−2 points).
 - **Which paw?** Three rounds of guessing which paw is hiding a treat.
+- **Memory hops:** she hops between four spots; repeat the pattern with `1`–`4`.
+  Each round adds a hop, and one mistake ends the game (up to 6 rounds).
+- **Hide and seek:** she's hiding in one of four yard spots (`1`–`4`). You get
+  three guesses; finding her sooner pays more. She hides at her favorite spot most often.
+- **Mole bonk:** moles pop up at four holes; press `1`–`4` to bonk them before they duck
+  away. A wrong key costs a point.
+- **Higher or lower:** five rounds of guessing whether the next number (1–10) is
+  higher (`1`, `h` or up) or lower (`2`, `l` or down). A tie counts as right.
+
+All mini-games share the 20-coins-a-day limit.
+
+### Random events and gifts
+Things happen on their own while the app is open or you're away:
+- **Personality:** greedy rabbits raid the pantry, bouncy ones binky, tidy ones groom
+  themselves, and clingy ones wait by the door.
+- **Weather and time:** rain, thunderstorms (a wary rabbit is scared; a devoted one
+  cuddles up to you), snow, autumn leaves, spring and summer flowers, and stargazing at night.
+- **Your things:** a tunnel, hay bale or hat gets used. A toy can get lost in the
+  yard, and she'll find it again before long (it doesn't help playtime until then).
+- **Rare finds:** a buried coin, a butterfly, or a mysterious parcel.
+
+Gifts left while you're away include seasonal finds (pressed flower, seashell,
+pinecone, snowflake charm) and high-trust rarities (acorn crown, moonstone).
+Complete a **collection set** (see `i`) for coins and a hat the shop doesn't sell:
+- *Seasons:* all four seasonal finds, for the seasons wreath
+- *Treasures:* shiny button, bottle cap, feather and four-leaf clover, for the treasure circlet
 
 ### The world
 Seasons and weather follow your computer's clock: flowers in spring and summer,
@@ -174,9 +217,9 @@ To start over, delete the save file.
 python3 -m unittest -q test_pet
 ```
 
-All 79 tests should pass. They never wait for real time: a "two-day absence"
-is just a timestamp. If curses isn't installed, the two screen tests are
-skipped and the result shows `OK (skipped=2)`.
+All 108 tests should pass. They never wait for real time: a "two-day absence"
+is just a timestamp. If curses isn't installed, the screen tests are
+skipped and the result shows `OK (skipped=N)`.
 
 ## License
 
