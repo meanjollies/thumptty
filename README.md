@@ -17,7 +17,7 @@ No dependencies outside the standard library.
 
 ## Requirements
 
-- Python 3.8 or newer
+- Python 3.11 or newer
 - A terminal at least **58 columns × 22 rows**
 - **Windows only:** curses isn't built in, so install it first:
   ```
