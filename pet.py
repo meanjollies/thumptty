@@ -5,7 +5,9 @@ design: the pet never "runs". Time is applied in bulk by catch_up(), which
 compares now to pet["last_seen"] and simulates what happened in between.
 """
 
+import collections
 import datetime
+import functools
 import json
 import os
 import random
@@ -28,7 +30,7 @@ ILLNESS_DRAIN = 1.5            # extra health lost per hour while ill
 EVENT_CHANCE_PER_HOUR = 0.10   # chance per awake hour that something happens
 HISTORY_LIMIT = 60
 STAGES = (("kit", 0), ("juvenile", 24), ("adult", 72))  # (name, starts at hour N)
-STAGE_LABEL = {"kit": "baby", "juvenile": "young", "adult": "adult"}
+STAGE_LABEL = {"kit": "a baby bunny", "juvenile": "a young rabbit", "adult": "all grown up"}
 STAGE_PHRASE = {"kit": "a baby rabbit", "juvenile": "a young rabbit", "adult": "an adult rabbit"}
 
 DECOR_HAPPY_MULT = 0.9         # each piece of yard decor slows happiness decay
@@ -84,8 +86,28 @@ GIFTS = [
     ("a bottle cap", 6, 2, 10),
     ("a feather", 5, 3, 25),
     ("a four-leaf clover", 2, 8, 40),
+    ("an acorn crown", 1, 12, 50),
     ("a golden carrot", 1, 20, 60),
+    ("a moonstone", 1, 15, 70),
 ]
+
+# In-season finds, same format as GIFTS. They only turn up during their season.
+SEASONAL_GIFTS = {
+    "spring": [("a pressed flower", 6, 2, 0)],
+    "summer": [("a seashell", 6, 2, 0)],
+    "autumn": [("a pinecone", 6, 2, 0)],
+    "winter": [("a snowflake charm", 6, 2, 0)],
+}
+
+# Complete a set to earn coins and a hat that the shop doesn't sell:
+# name -> (label, things to find, coins, hat)
+COLLECTION_SETS = {
+    "seasons": ("Seasons", ("a pressed flower", "a seashell", "a pinecone", "a snowflake charm"),
+                25, "seasons wreath"),
+    "treasures": ("Treasures", ("a shiny button", "a bottle cap", "a feather", "a four-leaf clover"),
+                  20, "treasure circlet"),
+}
+REWARD_HATS = tuple(hat for *_, hat in COLLECTION_SETS.values())
 
 # name -> (kind, price, description)
 ITEMS = {
@@ -213,6 +235,8 @@ def upgrade(pet, rng=random):
     pet.setdefault("rhythm_day", None)
     pet.setdefault("meals", [])
     pet.setdefault("game_coins", {"day": None, "earned": 0})
+    pet.setdefault("lost_toy", None)
+    pet.setdefault("sets_done", [])
     pet.setdefault("spot", round(rng.uniform(0.15, 0.85), 2))
     if pet.get("favorite_toy") not in TOYS:
         pet["favorite_toy"] = rng.choice(TOYS)
@@ -389,19 +413,182 @@ def _ev_friend_gift(p):
     p["coins"] += 1
     return f"{p['friend']['name']} brought {p['name']} a dandelion. (+1 coin)"
 
+# Trait events: each rabbit's personality shows up in what she gets up to.
+def _ev_pantry(p):
+    p["hunger"] = clamp(p["hunger"] + 15)
+    p["cleanliness"] = clamp(p["cleanliness"] - 3)
+    return f"{p['name']} raided the pantry and ate everything {pronouns(p)['sub']} could reach."
+
+def _ev_binky(p):
+    p["happiness"] = clamp(p["happiness"] + 6)
+    p["energy"] = clamp(p["energy"] - 6)
+    return f"{p['name']} launched into a triple binky."
+
+def _ev_selfgroom(p):
+    p["cleanliness"] = clamp(p["cleanliness"] + 10)
+    return f"{p['name']} gave {pronouns(p)['obj']}self a thorough wash."
+
+def _ev_doorwait(p):
+    p["happiness"] = clamp(p["happiness"] - 3)
+    return f"{p['name']} waited by the door, hoping you'd come back."
+
+TRAIT_EVENTS = {"greedy": [_ev_pantry], "bouncy": [_ev_binky],
+                "tidy": [_ev_selfgroom], "clingy": [_ev_doorwait]}
+
+# Weather, season and time of day.
+def _ev_raindrops(p):
+    p["happiness"] = clamp(p["happiness"] + 4)
+    return f"{p['name']} watched the raindrops race down the window."
+
+def _ev_thunder(p):
+    if p["trust"] < 25:
+        p["happiness"] = clamp(p["happiness"] - 10)
+        return f"Thunder rumbled and {p['name']} hid in the corner, trembling."
+    if p["trust"] < 50:
+        p["happiness"] = clamp(p["happiness"] - 4)
+        return f"Thunder rumbled. {p['name']} startled, then settled down again."
+    bond(p, 0.5)
+    return f"Thunder rumbled, and {p['name']} calmly pressed up against you."
+
+def _ev_snow(p):
+    p["happiness"] = clamp(p["happiness"] + 6)
+    p["cleanliness"] = clamp(p["cleanliness"] - 5)
+    add_to_collection(p, "a snowflake charm")
+    return f"{p['name']} left tiny tracks in the snow and caught a snowflake charm."
+
+def _ev_leaves(p):
+    p["happiness"] = clamp(p["happiness"] + 5)
+    p["cleanliness"] = clamp(p["cleanliness"] - 5)
+    return f"{p['name']} burrowed into a pile of autumn leaves."
+
+def _ev_flowers(p):
+    p["hunger"] = clamp(p["hunger"] + 5)
+    p["happiness"] = clamp(p["happiness"] + 4)
+    return f"{p['name']} sniffed the flowers and nibbled a daisy."
+
+def _ev_stars(p):
+    p["happiness"] = clamp(p["happiness"] + 4)
+    return f"{p['name']} sat up late, gazing at the stars."
+
+# Things she owns.
+def _ev_tunnel(p):
+    p["happiness"] = clamp(p["happiness"] + 5)
+    p["energy"] = clamp(p["energy"] + 3)
+    return f"{p['name']} hid in the tunnel and had a little rest."
+
+def _ev_hay(p):
+    p["hunger"] = clamp(p["hunger"] + 5)
+    return f"{p['name']} nibbled the hay bale."
+
+def _ev_showoff(p):
+    p["happiness"] = clamp(p["happiness"] + 4)
+    return f"{p['name']} struck a pose in {pronouns(p)['pos']} {p['hat']}."
+
+def _ev_lost_toy(p):
+    toy = next(t for t in TOYS if has(p, t))
+    p["inventory"][toy] = 0
+    p["lost_toy"] = toy
+    p["happiness"] = clamp(p["happiness"] - 3)
+    return f"{p['name']} lost {pronouns(p)['pos']} {toy} somewhere in the yard."
+
+def _ev_found_toy(p):
+    toy = p["lost_toy"]
+    p["inventory"][toy] = max(1, p["inventory"].get(toy, 0))
+    p["lost_toy"] = None
+    p["happiness"] = clamp(p["happiness"] + 6)
+    return f"{p['name']} found {pronouns(p)['pos']} {toy} under the hay!"
+
+# Rare events.
+def _ev_buried_coin(p):
+    p["coins"] += 3
+    add_to_collection(p, "a buried coin")
+    return f"{p['name']} dug up a buried coin. (+3 coins)"
+
+def _ev_butterfly(p):
+    p["happiness"] = clamp(p["happiness"] + 8)
+    add_to_collection(p, "a butterfly sighting")
+    return f"A butterfly landed on {p['name']}'s nose. Everyone held very still."
+
+def _ev_parcel(p, rng=random):
+    gift, _, coins, _ = _pick_gift(p, rng)
+    add_to_collection(p, gift)
+    p["coins"] += coins
+    return (f"A mysterious parcel arrived with {p['name']}'s name on it. "
+            f"Inside: {gift}! (+{coins} coin{'s' if coins != 1 else ''})")
+
 EVENTS = [_ev_carrot, _ev_rug, _ev_zoomies, _ev_tummy, _ev_sunbeam, _ev_cable, _ev_sniffles]
 FRIEND_EVENTS = [_ev_groom, _ev_friend_gift]
 SICK_EVENTS = (_ev_tummy, _ev_sniffles)
+RARE_EVENT_CHANCE = 0.12       # share of events that come from the rare list
+
+# Events the screen can act out. Each one adds its effect name to EFFECTS as it happens;
+# the screen empties the queue every frame. (Nothing here is saved.)
+EFFECTS = collections.deque(maxlen=20)
+EVENT_EFFECTS = {
+    _ev_carrot: "eat", _ev_pantry: "eat", _ev_hay: "hay", _ev_tunnel: "tunnel",
+    _ev_zoomies: "binky", _ev_binky: "binky", _ev_selfgroom: "wash",
+    _ev_thunder: "thunder", _ev_butterfly: "butterfly", _ev_buried_coin: "coin",
+    _ev_parcel: "parcel", _ev_lost_toy: "lost_toy", _ev_found_toy: "found_toy",
+    _ev_groom: "groom", _ev_friend_gift: "groom",
+}
 
 
-def _pick_gift(pet, rng):
-    pool = [g for g in GIFTS if pet["trust"] >= g[3]]
+def _rare_events(rng):
+    return [_ev_buried_coin, _ev_butterfly, functools.partial(_ev_parcel, rng=rng)]
+
+
+def event_pool(pet, when=None):
+    """Everything that could happen to her right now, given her personality, things and the weather."""
+    when = time.time() if when is None else when
+    season, weather = conditions(when)
+    hour = time.localtime(when).tm_hour
+    pool = EVENTS + TRAIT_EVENTS[pet["trait"]]
+    if weather == "rainy":
+        pool = pool + [_ev_raindrops, _ev_thunder]
+    if weather == "snowy":
+        pool = pool + [_ev_snow]
+    if season == "autumn":
+        pool = pool + [_ev_leaves]
+    if season in ("spring", "summer"):
+        pool = pool + [_ev_flowers]
+    if hour >= 21 or hour < 5:
+        pool = pool + [_ev_stars]
+    if has(pet, "tunnel"):
+        pool = pool + [_ev_tunnel]
+    if has(pet, "hay bale"):
+        pool = pool + [_ev_hay]
+    if pet["hat"]:
+        pool = pool + [_ev_showoff]
+    if pet["lost_toy"]:
+        pool = pool + [_ev_found_toy] * 2       # she finds it again before long
+    elif any(has(pet, t) for t in TOYS):
+        pool = pool + [_ev_lost_toy]
+    if pet["friend"]:
+        pool = pool + FRIEND_EVENTS
+    return pool
+
+
+def _pick_gift(pet, rng, season=None):
+    pool = [g for g in GIFTS + SEASONAL_GIFTS.get(season or conditions()[0], []) if pet["trust"] >= g[3]]
     roll = rng.random() * sum(g[1] for g in pool)
     for gift in pool:
         roll -= gift[1]
         if roll <= 0:
             return gift
     return pool[-1]
+
+
+def check_sets(pet, now=None):
+    """Reward any collection set that was just completed. Returns notes."""
+    notes = []
+    for key, (label, things, coins, hat) in COLLECTION_SETS.items():
+        if key not in pet["sets_done"] and all(pet["collection"].get(t) for t in things):
+            pet["sets_done"].append(key)
+            pet["coins"] += coins
+            pet["inventory"][hat] = 1
+            _note(pet, notes, f"{pet['name']} completed the {label} set! "
+                              f"(+{coins} coins, and a new hat: the {hat})", now)
+    return notes
 
 
 # ---------- time passing ----------
@@ -510,24 +697,31 @@ def catch_up(pet, now=None, rng=random, away=False):
         # Random events, one roll per awake hour (plus a fractional roll).
         whole = int(awake)
         chances = [EVENT_CHANCE_PER_HOUR] * whole + [EVENT_CHANCE_PER_HOUR * (awake - whole)]
-        pool = EVENTS + (FRIEND_EVENTS if pet["friend"] else [])
         for i, chance in enumerate(chances):
             if rng.random() < chance:
-                event = rng.choice(pool)
+                when = min(now, t0 + (i + 1) * 3600)
+                if rng.random() >= 1 - RARE_EVENT_CHANCE:
+                    event = rng.choice(_rare_events(rng))
+                else:
+                    event = rng.choice(event_pool(pet, when))
                 if event in SICK_EVENTS and pet["illness"]:
                     continue
-                _note(pet, notes, event(pet), min(now, t0 + (i + 1) * 3600))
+                _note(pet, notes, event(pet), when)
+                effect = EVENT_EFFECTS.get(getattr(event, "func", event))
+                if effect:
+                    EFFECTS.append(effect)
 
     # Gifts left behind during a long absence; better ones as trust grows.
     if elapsed >= GIFT_MIN_HOURS:
         chance = clamp(0.25 + elapsed * 0.02 + pet["trust"] / 400, 0.0, 0.85)
         for _ in range(1 + int(elapsed >= 24)):
             if rng.random() < chance:
-                gift, _, coins, _ = _pick_gift(pet, rng)
+                gift, _, coins, _ = _pick_gift(pet, rng, conditions(now)[0])
                 add_to_collection(pet, gift)
                 pet["coins"] += coins
                 _note(pet, notes, f"While you were away, {name} left you {gift}. "
                                   f"(+{coins} coin{'s' if coins != 1 else ''})", now)
+    notes += check_sets(pet, now)
     return elapsed, notes
 
 
@@ -728,7 +922,8 @@ def medicine(pet, rng=random, now=None):
 
 
 def wardrobe(pet, rng=random):
-    hats = [n for n, (kind, _, _) in ITEMS.items() if kind == "hat" and has(pet, n)]
+    shop_hats = [n for n, (kind, _, _) in ITEMS.items() if kind == "hat"]
+    hats = [n for n in shop_hats + list(REWARD_HATS) if has(pet, n)]
     if not hats:
         return "You don't own any hats yet. The shop (b) has a few.", None
     cycle = [None] + hats
@@ -744,6 +939,8 @@ def buy(pet, item):
     kind, price, _ = ITEMS[item]
     if kind != "consumable" and has(pet, item):
         return f"You already have the {item}."
+    if item == pet["lost_toy"]:
+        return f"{pet['name']} just lost {pronouns(pet)['pos']} {item}. It will turn up soon."
     if pet["coins"] < price:
         return f"The {item} costs {price} coins. You have {pet['coins']}."
     pet["coins"] -= price
@@ -797,6 +994,57 @@ def finish_paws(pet, wins, now=None):
     care_bond(pet, "paws", 0.5, now)
     return (f"You guessed right {wins} out of 3 times." + (f" (+{coins} coins)" if coins else "")
             + (LIMIT_NOTE if coins < wins * 2 else ""))
+
+
+def finish_memory(pet, rounds, now=None):
+    """Apply the results of the memory-hops game. Rounds = sequences repeated correctly."""
+    pet["happiness"] = clamp(pet["happiness"] + min(24, 4 + 4 * rounds))
+    pet["energy"] = clamp(pet["energy"] - 3)
+    coins = _game_coins(pet, rounds, now)
+    care_bond(pet, "memory", 0.5, now)
+    if rounds == 0:
+        return f"{pet['name']} lost track right away. Better luck next time!"
+    return (f"{pet['name']} remembered {rounds} hop pattern{'s' if rounds != 1 else ''}."
+            + (f" (+{coins} coin{'s' if coins != 1 else ''})" if coins else "")
+            + (LIMIT_NOTE if coins < rounds else ""))
+
+
+def finish_seek(pet, points, now=None):
+    """Apply the results of hide and seek. Points: 3 for finding her first try, 2 second, 1 third, 0 never."""
+    pet["happiness"] = clamp(pet["happiness"] + 4 + 4 * points)
+    pet["energy"] = clamp(pet["energy"] - 4)
+    coins = _game_coins(pet, points * 2, now)
+    care_bond(pet, "seek", 0.5, now)
+    if points == 0:
+        return "Better luck next time!"
+    return ("Well spotted!" + (f" (+{coins} coin{'s' if coins != 1 else ''})" if coins else "")
+            + (LIMIT_NOTE if coins < points * 2 else ""))
+
+
+def finish_moles(pet, score, now=None):
+    """Apply the results of the mole-bonking game. Score = moles bonked, minus a point for each wrong key."""
+    pet["happiness"] = clamp(pet["happiness"] + min(24, 4 + score))
+    pet["energy"] = clamp(pet["energy"] - min(12, 4 + score // 2))
+    pet["hunger"] = clamp(pet["hunger"] - 4)
+    pet["cleanliness"] = clamp(pet["cleanliness"] - 3)
+    wanted = score // 3
+    coins = _game_coins(pet, wanted, now)
+    care_bond(pet, "moles", 0.7, now)
+    if score == 0:
+        return f"{pet['name']} didn't bonk a single mole. Better luck next time!"
+    return (f"{pet['name']} bonked {score} mole{'s' if score != 1 else ''}"
+            + (f" and earned {coins} coin{'s' if coins != 1 else ''}" if coins else "") + "!"
+            + (LIMIT_NOTE if coins < wanted else ""))
+
+
+def finish_hilo(pet, wins, now=None):
+    """Apply the results of higher or lower."""
+    pet["happiness"] = clamp(pet["happiness"] + 4 + 3 * wins)
+    pet["energy"] = clamp(pet["energy"] - 2)
+    coins = _game_coins(pet, wins, now)
+    care_bond(pet, "hilo", 0.4, now)
+    return (f"You called {wins} out of 5 right." + (f" (+{coins} coin{'s' if coins != 1 else ''})" if coins else "")
+            + (LIMIT_NOTE if coins < wins else ""))
 
 
 ACTIONS = {"f": feed, "c": clean, "t": cuddle, "s": sleep, "r": treat, "m": medicine, "w": wardrobe}

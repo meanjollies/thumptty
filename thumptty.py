@@ -32,28 +32,59 @@ IDLE_AWAY_S = 30 * 60       # so does this long without a key press (app left op
 
 FACES = {"happy": "^.^", "okay": "o.o", "unhappy": ";.;",
          "sick": "~.~", "sleeping": "-.-", "gone": "x.x"}
-ANIM_FACES = {"binky": "^.^", "heart": "^.^", "wash": ">.<", "thump": ">.<", "flop": "^.^"}
-ANIM_LENGTH = {"eat": 20, "binky": 16, "wash": 18, "heart": 14, "thump": 8, "flop": 28}
+ANIM_FACES = {"binky": "^.^", "heart": "^.^", "wash": ">.<", "thump": ">.<", "flop": "^.^",
+              "sad": ";.;", "tremble": ";.;", "groom": ">.<", "stretch": "-.-"}
+ANIM_LENGTH = {"eat": 20, "binky": 16, "wash": 18, "heart": 14, "thump": 8, "flop": 28,
+               "sad": 16, "tremble": 24, "groom": 18, "stretch": 22, "wiggle": 10}
+IDLE_ANIMS = ("wiggle", "groom", "stretch")
 COLORS = {"green": 1, "yellow": 2, "cyan": 3, "red": 4, "magenta": 5, "white": 6}
 EARS = {"normal": "(\\_/)", "lop": "(\\_\\)"}
+DROOPY_EARS = "(/_\\)"
 HAT_ART = {"bow": ("><", "magenta"), "party hat": ("/\\", "yellow"),
-           "flower crown": ("@*@", "magenta"), "top hat": ("[_]", "white")}
+           "flower crown": ("@*@", "magenta"), "top hat": ("[_]", "white"),
+           "seasons wreath": ("oOo", "green"), "treasure circlet": ("^v^", "yellow")}
+
+# Yard art, all 9 columns wide: the tunnel, bush and log are 3 rows tall, the hay bale 2.
+TUNNEL_ART = [" .-'''-. ", "/ .---. \\", "|_|   |_|"]
+HAY_ART = [" ,-===-, ", "[#######]"]
+BUSH_ART = [" .@@@@. ", "@@@@@@@@", "  '||'  "]
+LOG_ART = ["         ", " .--.--. ", "(__o__o_)"]
+SEEK_ART = ((TUNNEL_ART, "white"), (HAY_ART, "yellow"), (BUSH_ART, "green"), (LOG_ART, "yellow"))
+MOON_ART = [" _. ", "(  `", " `-'"]
+TUNNEL_AT, HAY_AT, LOST_TOY_AT = 0.30, 0.68, 0.90     # where things sit in the yard (fraction of the width)
+TRANS_FRAMES = 6            # length of the wipe between the hutch and a menu or game
+SEEK_REVEAL = 30            # how long she's shown after hide and seek ends
+STAT_KEYS = ("hunger", "happiness", "energy", "cleanliness", "health")
 
 _MIRROR = str.maketrans("()/\\<>", ")(\\/><")
 
 
 # ---------- drawing helpers ----------
 
-def sprite(stage, face, twitch=False, ears="normal"):
+def sprite(stage, face, twitch=False, ears="normal", pose=None):
+    """pose: None, "crouch" (ears flat), "droop" (sad ears), "loaf" or "stretch" (older rabbits only)."""
     top = EARS[ears]
-    if twitch:
+    if pose == "droop" and ears == "normal":
+        top = DROOPY_EARS
+    elif pose == "crouch":
+        top = top.replace("\\", "-").replace("/", "-")
+    if twitch == "r":                       # flick the right ear instead of the left
+        i = max(top.rfind("/"), top.rfind("\\"))
+        if i >= 0:
+            top = top[:i] + "|" + top[i + 1:]
+    elif twitch:
         top = top.replace("\\", "|", 1)
     head = [top, f"({face})"]
     if stage == "kit":
         return head
+    pad = " " if stage == "adult" else ""
+    if pose == "loaf":
+        return [pad + top, pad + head[1], pad + "(___)"]
+    if pose == "stretch":
+        return [pad + top, pad + head[1], 'c(")=====(")' if stage == "adult" else '(")=====(")']
     if stage == "juvenile":
         return head + ['(")(")']
-    return [" " + head[0], " " + head[1], 'c(")(")']
+    return [pad + head[0], pad + head[1], 'c(")(")']
 
 
 def flopped(face):
@@ -98,12 +129,13 @@ class Wanderer:
         self.x, self.dir = float(x), 1
         self.mode, self.idle = "idle", rng.randint(5, 30)
         self.target, self.walk_c, self.hop = float(x), 0, 0
+        self.squash = False      # crouching before a hop or landing from one
 
     def update(self, width, sw, rng, lazy=False, eager=False, pref=None):
         maxx = max(2, width - sw - 3)
         self.x = min(max(self.x, 1), maxx)
         if self.mode == "idle":
-            self.hop = 0
+            self.hop, self.squash = 0, False
             self.idle -= 1
             if self.idle <= 0:
                 lo, hi = (60, 120) if lazy else (10, 35) if eager else (20, 60)
@@ -117,10 +149,11 @@ class Wanderer:
             phase = self.walk_c % 4          # hop cycle: ground, up, up, ground
             self.walk_c += 1
             self.hop = 1 if phase in (1, 2) else 0
+            self.squash = phase == 3 or (phase == 0 and self.walk_c == 1)
             if phase in (1, 2):
                 self.x += self.dir
             if (self.dir > 0 and self.x >= self.target) or (self.dir < 0 and self.x <= self.target):
-                self.mode, self.hop = "idle", 0
+                self.mode, self.hop, self.squash = "idle", 0, False
                 self.idle = rng.randint(15, 50)
 
 
@@ -140,11 +173,24 @@ class Scene:
         self.msg, self.msg_ttl, self.msg_is_note = "", 0, False
         self.queue = deque()                # notes waiting to be shown: (text, ttl)
         self.show_hist = False
-        self.overlay = None                 # None, shop, about, play, catch, paws
+        self.overlay = None                 # None, shop, about, play, catch, paws, memory, seek, moles, hilo
         self.game, self.game_msg = None, ""
         self.shop_msg = ""
         self.cool = 0                       # cooldown for foot-thumping
         self.cloud_x = 4.0
+        self.hide = 0                       # frames left hiding in the tunnel
+        self.errand = None                  # [target x, what to do there, started] she's trotting off to do
+        self.bolt = None                    # [x, frames left] a lightning bolt
+        self.butterfly = None               # [x, base row, direction, frames left]
+        self.parcel = None                  # [x, row, frames left]
+        self.trans = 0                      # frames left in the wipe between hutch and menu
+        self.last_overlay = None
+        self.snow = 0.0                     # snow slowly piles up in the yard while it snows
+        self.prev_stats = {k: pet[k] for k in STAT_KEYS}
+        self.deltas = {}                    # stat -> [change, frames left]: the +/- shown beside its bar
+        self.mem_x, self.mem_target, self.mem_hop, self.mem_face = 0.0, None, 0, "o.o"
+        self.reveal = 0                     # frames left showing where she was hiding
+        P.EFFECTS.clear()
         self.season, self.weather = P.conditions()
         self.greet = pet["trust"] >= 25 and pet["alive"] and not pet["sleeping"]
         self.grass = [self.rng.choice('""\',.') for _ in range(400)]
@@ -189,7 +235,23 @@ class Scene:
 
     def start_anim(self, name):
         self.anim = (name, 0, ANIM_LENGTH[name])
-        self.me.mode, self.me.hop = "idle", 0
+        self.errand, self.hide = None, 0
+        self.me.mode, self.me.hop, self.me.squash = "idle", 0, False
+
+    def confetti(self, count=36):
+        for _ in range(count):
+            self.add_part(self.rng.randint(1, max(2, self.w - 2)), TOP + self.rng.randint(0, 2),
+                          self.rng.choice("*+o~."), self.rng.choice(list(COLORS)),
+                          vy=self.rng.uniform(0.2, 0.5), ttl=self.rng.randint(14, 24),
+                          vx=self.rng.uniform(-0.3, 0.3))
+
+    def react(self, good, bad=False):
+        """How she feels about how a game went."""
+        if good:
+            self.start_anim("binky")
+            self.confetti()
+        elif bad:
+            self.start_anim("sad")
 
     # --- input ---
     def handle_key(self, key):
@@ -251,6 +313,54 @@ class Scene:
             elif c == "3":
                 self.game, self.game_msg = G.PawGame(self.rng), ""
                 self.overlay = "paws"
+            elif c == "4":
+                self.game, self.game_msg = G.MemoryGame(self.rng), ""
+                self.mem_x, self.mem_target, self.mem_hop, self.mem_face = self.w / 2 - 3, None, 0, "o.o"
+                self.overlay = "memory"
+            elif c == "5":
+                favorite = min(len(G.SeekGame.SPOTS) - 1, int(p["spot"] * len(G.SeekGame.SPOTS)))
+                self.game, self.game_msg = G.SeekGame(favorite, self.rng), ""
+                self.reveal = 0
+                self.overlay = "seek"
+            elif c == "6":
+                self.game, self.game_msg = G.MoleGame(self.rng), ""
+                self.overlay = "moles"
+            elif c == "7":
+                self.game, self.game_msg = G.HiLoGame(self.rng), ""
+                self.overlay = "hilo"
+        elif ov == "memory":
+            if c in ("1", "2", "3", "4"):
+                spot = int(c) - 1
+                ok = self.game.press(spot)
+                if ok is not None:
+                    self.mem_target = spot
+                    self.mem_face = "^.^" if ok else ";.;"
+                    x = self._slot_x(spot, 7) + 3
+                    for ch, col in (("*", "yellow"), ("+", "green")) if ok else (("x", "red"),):
+                        self.add_part(x, GROUND - 4, ch, col, vy=-0.3, ttl=6)
+                if ok is False or self.game.done:
+                    self._end_memory()
+            elif c == "q" or key == 27:
+                self._end_memory()
+        elif ov == "seek":
+            if self.reveal > 0:
+                self._finish_seek()
+            elif c in ("1", "2", "3", "4"):
+                self._seek(int(c) - 1)
+            elif c == "q" or key == 27:
+                self.overlay, self.game = None, None
+        elif ov == "moles":
+            if c in ("1", "2", "3", "4"):
+                self.game.whack(int(c) - 1)
+            elif c == "q" or key == 27:
+                self._end_moles()
+        elif ov == "hilo":
+            if key == curses.KEY_UP or c in ("h", "1"):
+                self._hilo("h")
+            elif key == curses.KEY_DOWN or c in ("l", "2"):
+                self._hilo("l")
+            elif c == "q" or key == 27:
+                self.overlay, self.game = None, None
         elif ov == "catch":
             if key == curses.KEY_LEFT or c == "a":
                 self.game.move(-1)
@@ -276,8 +386,57 @@ class Scene:
         if g.done:
             self.overlay, self.game = None, None
             self.say(f"{self.game_msg} {P.finish_paws(self.pet, g.wins)}", 100)
-            if g.wins >= 2:
-                self.start_anim("binky")
+            self.react(g.wins >= 2, g.wins == 0)
+
+    def _end_memory(self):
+        g = self.game
+        self.overlay, self.game = None, None
+        if g.rounds == 0 and not g.done:
+            self.say("You stopped the game.")
+            return
+        self.say(P.finish_memory(self.pet, g.rounds), 100)
+        self.react(g.rounds >= 3, g.rounds == 0)
+
+    def _seek(self, spot):
+        g = self.game
+        if spot in g.tried:
+            return
+        found = g.guess(spot)
+        name = self.pet["name"]
+        if found:
+            self.game_msg = f"Found {name} at {g.SPOTS[spot]}!"
+        else:
+            self.game_msg = f"Not {g.SPOTS[spot]}..."
+        if g.done:                       # stay on the yard for a moment to show where she was
+            self.reveal = SEEK_REVEAL
+            if not found:
+                self.game_msg = f"{name} was hiding at {G.SeekGame.SPOTS[g.hidden]}."
+
+    def _finish_seek(self):
+        g = self.game
+        self.reveal = 0
+        self.overlay, self.game = None, None
+        self.say(f"{self.game_msg} {P.finish_seek(self.pet, g.points)}", 100)
+        self.react(g.found, not g.found)
+
+    def _end_moles(self):
+        g = self.game
+        self.overlay, self.game = None, None
+        if g.steps < 20:
+            self.say("You stopped the game.")
+            return
+        self.say(P.finish_moles(self.pet, g.score), 100)
+        self.react(g.score >= 6, g.score == 0)
+
+    def _hilo(self, side):
+        g = self.game
+        g.guess(side)
+        _, before, new, ok = g.last
+        self.game_msg = f"{before} -> {new}: " + ("right!" if ok else "wrong.")
+        if g.done:
+            self.overlay, self.game = None, None
+            self.say(f"{self.game_msg} {P.finish_hilo(self.pet, g.wins)}", 100)
+            self.react(g.wins >= 4, g.wins == 0)
 
     def _end_catch(self):
         g = self.game
@@ -285,8 +444,7 @@ class Scene:
             msg = "You stopped the game."
         else:
             msg = P.finish_catch(self.pet, g.score)
-            if g.score >= 4:
-                self.start_anim("binky")
+            self.react(g.score >= 4, g.score == 0)
         self.overlay, self.game = None, None
         self.say(msg, 100)
 
@@ -300,27 +458,60 @@ class Scene:
         if self.msg_ttl > 0:
             self.msg_ttl -= 1
         self._next_msg()
+        if self.overlay != self.last_overlay:       # opening or closing a menu or game: wipe the screen
+            self.last_overlay, self.trans = self.overlay, TRANS_FRAMES
+        elif self.trans > 0:
+            self.trans -= 1
+        splashes = []
         for part in self.parts:
             part[0] += part[6]
             part[1] += part[4]
             part[3] -= 1
+            if part[3] <= 0 and part[2] == "'" and part[1] >= GROUND - 1:     # a raindrop hit the ground
+                splashes.append(part[0])
         self.parts = [part for part in self.parts if part[3] > 0]
+        for x in splashes:
+            self.add_part(x, GROUND - 1, ".", "cyan", vy=0, ttl=2)
 
         if self.overlay == "catch":
             self.game.step()
+            self._catch_fx()
             if self.game.done:
                 self._end_catch()
+            return
+        if self.overlay == "memory":
+            self.game.step()
+            self._memory_step()
+            return
+        if self.overlay == "moles":
+            self.game.step()
+            self._mole_fx()
+            if self.game.done:
+                self._end_moles()
+            return
+        if self.overlay == "seek":
+            if self.reveal > 0:
+                self.reveal -= 1
+                if self.reveal == 0:
+                    self._finish_seek()
             return
         if self.overlay:
             return
         self._weather(cols)
+        self._track_stats()
 
         p = self.pet
         sw, sh = self.sprite_size()
         if p["friend"] and self.fw is None:
             self.fw = Wanderer(cols - 10, self.rng)
         if not p["alive"]:
+            P.EFFECTS.clear()
             return
+        if P.EFFECTS:                               # several at once (e.g. after a long absence): show the latest
+            latest = P.EFFECTS[-1]
+            P.EFFECTS.clear()
+            self._effect(latest)
+        self._world_step()
         part_of_day = P.activity(time.localtime().tm_hour)
         lazy = part_of_day == "drowsy" or p["energy"] < 25 or bool(p["illness"]) or p["health"] < 50
         eager = part_of_day == "active"
@@ -329,23 +520,190 @@ class Scene:
             self.me.mode, self.me.walk_c, self.me.dir = "walk", 0, 1
             self.me.target = max(3, cols // 2 - sw // 2)
         if p["sleeping"]:
-            self.me.hop = 0
+            self.me.hop, self.me.squash = 0, False
+            self.hide, self.errand = 0, None
             if self.tick % 9 == 0:
                 self.spawn(self.rng.choice("zZ"), "cyan", vy=-0.25, ttl=14, spread=1.0, dy=-1)
         elif self.anim:
             self._anim_step()
-        else:
-            self.me.update(cols, sw, self.rng, lazy, eager, pref=p["spot"] * cols)
-            if self.greet and self.me.mode == "idle" and self.tick > 3:
-                self.greet = False
+        elif self.hide > 0:                         # tucked away in the tunnel
+            self.hide -= 1
+            if self.hide == 0:
                 self.start_anim("heart")
-                self.say(f"{p['name']} hopped over to greet you!")
-            else:
-                self._quirks()
+        else:
+            if not self._errand_step(cols, sw):
+                self.me.update(cols, sw, self.rng, lazy, eager, pref=p["spot"] * cols)
+                if self.greet and self.me.mode == "idle" and self.tick > 3:
+                    self.greet = False
+                    self.start_anim("heart")
+                    self.say(f"{p['name']} hopped over to greet you!")
+                elif not self.errand:
+                    self._quirks()
+        if not p["sleeping"] and self.hide == 0:
+            self._hat_sparkle()
         if self.fw and not p["sleeping"]:
             self.fw.update(cols, 8, self.rng, lazy, eager, pref=self.me.x + self.rng.choice((-8, 8)))
         elif self.fw:
-            self.fw.hop = 0
+            self.fw.hop, self.fw.squash = 0, False
+
+    def _slot_x(self, i, width):
+        """Left edge of the i-th of four evenly spaced things in the yard, each `width` wide."""
+        return 2 + i * max(1, (self.w - 4 - width) // 3)
+
+    def _walk(self, who, target, width):
+        maxx = max(2, self.w - width - 3)
+        who.target = float(min(max(target, 2), maxx))
+        who.mode, who.walk_c = "walk", 0
+        who.dir = 1 if who.target > who.x else -1
+
+    def _go(self, target, action):
+        self.errand = [target, action, False]
+
+    def _errand_step(self, cols, sw):
+        """Trot to wherever an event sent her, then do the thing. True on the frame she gets there."""
+        if not self.errand:
+            return False
+        target, action, started = self.errand
+        if not started:
+            self._walk(self.me, target, sw)
+            self.errand[2] = True
+        elif self.me.mode == "idle":
+            self.errand = None
+            if action == "hide":
+                self.hide = 50
+            else:
+                self.start_anim(action)
+            return True
+        return False
+
+    def _effect(self, name):
+        """Act out an event that just happened (see pet.EVENT_EFFECTS)."""
+        p, rng = self.pet, self.rng
+        if p["sleeping"] or not p["alive"]:
+            return
+        sw, sh = self.sprite_size()
+        if name in ("eat", "wash", "binky"):
+            self.start_anim(name)
+        elif name == "thunder":
+            self.bolt = [rng.randint(3, max(4, self.w - 4)), 8]
+            if p["trust"] < 50:
+                self.start_anim("tremble")
+        elif name == "butterfly":
+            from_left = rng.random() < 0.5
+            self.butterfly = [-2.0 if from_left else self.w + 2.0, float(rng.randint(TOP + 1, TOP + 3)),
+                              1 if from_left else -1, 2 * self.w + 20]
+        elif name == "coin":
+            for i in range(6):
+                self.spawn("$" if i % 2 == 0 else "*", "yellow", vy=-0.3, ttl=9, spread=3, dy=-1)
+        elif name == "parcel":
+            self.parcel = [rng.randint(3, max(4, self.w - 8)), float(TOP), 90]
+            self.start_anim("heart")
+        elif name == "lost_toy":
+            self.start_anim("sad")
+            for _ in range(3):
+                self.spawn("?", "yellow", vy=-0.25, ttl=10, spread=2, dy=-1)
+        elif name == "found_toy":
+            self._go(int(LOST_TOY_AT * self.w) - sw, "heart")
+        elif name == "tunnel":
+            self._go(int(TUNNEL_AT * self.w) + (9 - sw) // 2, "hide")
+        elif name == "hay":
+            self._go(int(HAY_AT * self.w) - sw - 1, "eat")
+        elif name == "groom" and self.fw:
+            self._walk(self.fw, self.me.x + (sw + 2 if self.me.x < self.w / 2 else -10), 8)
+            self.start_anim("heart")
+            self.add_part(self.fw.x + 3, GROUND - 5, "<3", "red", vy=-0.3, ttl=10)
+
+    def _world_step(self):
+        """Lightning, butterflies, parcels and snow."""
+        rng = self.rng
+        if self.weather == "snowy":
+            self.snow = min(2.0, self.snow + 1 / 600)
+        else:
+            self.snow = max(0.0, self.snow - 1 / 900)     # it melts once the snow stops
+        if self.bolt:
+            self.bolt[1] -= 1
+            if self.bolt[1] <= 0:
+                self.bolt = None
+        elif self.weather == "rainy" and rng.random() < 0.002:
+            self.bolt = [rng.randint(3, max(4, self.w - 4)), 6]
+        if self.butterfly:
+            b = self.butterfly
+            b[0] += b[2] * 0.5
+            b[3] -= 1
+            if b[3] <= 0 or not -4 <= b[0] <= self.w + 4:
+                self.butterfly = None
+        if self.parcel:
+            pc = self.parcel
+            if pc[1] < GROUND - 1:
+                pc[1] = min(GROUND - 1.0, pc[1] + 0.5)
+            else:
+                pc[2] -= 1
+                if pc[2] <= 0:
+                    for dx in (-1, 0, 1):
+                        self.add_part(pc[0] + 1 + dx, GROUND - 2, "*", "yellow", vy=-0.2, ttl=5, vx=dx * 0.3)
+                    self.parcel = None
+
+    def _hat_sparkle(self):
+        hat = self.pet["hat"]
+        if hat == "seasons wreath" and self.tick % 12 == 0:
+            self.spawn(",", self.rng.choice(["magenta", "yellow", "green"]), vy=0.25, ttl=8, spread=2, dy=-1)
+        elif hat == "treasure circlet" and self.tick % 14 == 0:
+            self.spawn("*", "yellow", vy=0, ttl=3, spread=2.5, dy=-1)
+
+    def _track_stats(self):
+        """Remember how much each stat just changed, to show a +/- beside its bar."""
+        p = self.pet
+        for key in list(self.deltas):
+            self.deltas[key][1] -= 1
+            if self.deltas[key][1] <= 0:
+                del self.deltas[key]
+        for key in STAT_KEYS:
+            change = p[key] - self.prev_stats[key]
+            self.prev_stats[key] = p[key]
+            if abs(change) >= 3:
+                old = self.deltas.get(key)
+                self.deltas[key] = [change + (old[0] if old else 0), 24]
+
+    def _catch_fx(self):
+        g, (_, sh) = self.game, self.sprite_size()
+        for kind, x in g.events:
+            col, head = 1 + x, GROUND - sh - 1
+            if kind == "good":
+                self.add_part(col, head, "+1", "green", vy=-0.35, ttl=8)
+                for vx in (-0.4, 0.4):
+                    self.add_part(col, head + 1, "*", "yellow", vy=-0.2, ttl=5, vx=vx)
+            elif kind == "bad":
+                self.add_part(col, head, "-2", "red", vy=-0.35, ttl=8)
+                self.add_part(col, head + 1, "x", "red", vy=-0.2, ttl=5)
+            else:
+                self.add_part(col, GROUND - 1, "~", "yellow", vy=0, ttl=4)
+        g.events.clear()
+
+    def _mole_fx(self):
+        g = self.game
+        for kind, hole in g.events:
+            x = self._slot_x(hole, 7)
+            if kind == "hit":
+                self.add_part(x + 1, GROUND - 4, "BONK!", "yellow", vy=-0.2, ttl=6)
+                self.add_part(x + 3, GROUND - 5, "+1", "green", vy=-0.3, ttl=6)
+            elif kind == "miss":
+                self.add_part(x + 3, GROUND - 3, "-1", "red", vy=-0.3, ttl=6)
+            else:
+                self.add_part(x + 1, GROUND - 3, "pfft", "cyan", vy=-0.1, ttl=4)
+        g.events.clear()
+
+    def _memory_step(self):
+        """Ease the rabbit toward the spot that's lit (or the one you just pressed)."""
+        g = self.game
+        if g.lit is not None:
+            self.mem_target, self.mem_face = g.lit, "^.^"
+        elif g.phase == "show":
+            self.mem_face = "o.o"
+        if self.mem_target is not None:
+            goal = self._slot_x(self.mem_target, 7) + 3 - self.sprite_size()[0] / 2
+            gap = goal - self.mem_x
+            self.mem_x = goal if abs(gap) < 0.5 else self.mem_x + gap * 0.35
+            self.mem_hop = 1 if abs(gap) > 1.5 else 0
 
     def _weather(self, cols):
         rng = self.rng
@@ -375,12 +733,18 @@ class Scene:
             self.start_anim("flop")
         elif p["trust"] >= 50 and r < 0.004:
             self.start_anim("heart")
+        elif r < 0.012 and not p["illness"]:
+            self.start_anim(self.rng.choice(IDLE_ANIMS))
 
     def _anim_step(self):
         name, t, dur = self.anim
         t += 1
+        me = self.me
+        me.squash = False
         if name == "binky":
-            self.me.hop = round(3 * abs(math.sin(t * math.pi / (dur / 2))))
+            amp = 4 if self.pet["happiness"] > 85 else 3
+            me.hop = round(amp * abs(math.sin(t * math.pi / (dur / 2))))
+            me.squash = me.hop == 0
             if t % 3 == 0:
                 self.spawn(self.rng.choice("*+"), "yellow", vy=-0.1, ttl=6, spread=5, dy=2)
         elif name == "wash" and t % 2 == 0:
@@ -388,11 +752,17 @@ class Scene:
         elif name == "heart" and t % 3 == 1:
             self.spawn("<3", "red", vy=-0.35, ttl=9, spread=2, dy=-1)
         elif name == "thump":
-            self.me.hop = 1 if t % 2 else 0
+            me.hop = 1 if t % 2 else 0
             if t % 2 == 0:
                 self.spawn("!", "red", vy=-0.2, ttl=4, spread=3, dy=-1)
+        elif name == "tremble" and t % 4 == 0:
+            self.spawn("'", "cyan", vy=0.2, ttl=4, spread=2, dy=-1)
+        elif name == "groom" and t % 6 == 0:
+            self.spawn("*", "white", vy=-0.1, ttl=3, spread=2, dy=0)
+        elif name == "sad" and t % 8 == 0:
+            self.spawn(".", "cyan", vy=0.2, ttl=4, spread=1, dy=0)
         if t >= dur:
-            self.anim, self.me.hop = None, 0
+            self.anim, me.hop, me.squash = None, 0, False
         else:
             self.anim = (name, t, dur)
 
@@ -406,10 +776,10 @@ class Scene:
             return
         p = self.pet
         trait = P.TRAITS[p["trait"]][0]
-        put(scr, 0, 1, f"{p['name']} the {P.STAGE_LABEL[p['stage']]} rabbit", self.attr("white", True))
+        put(scr, 0, 1, p["name"], self.attr("white", True))
         coins = f"{p['coins']} coins"
         put(scr, 0, cols - len(coins) - 1, coins, self.attr("yellow", True))
-        put(scr, 1, 1, f"age {P.fmt_hours(P.age_hours(p))} | {P.status_text(p)} | "
+        put(scr, 1, 1, f"{P.STAGE_LABEL[p['stage']]}, {P.fmt_hours(P.age_hours(p))} old | {P.status_text(p)} | "
                        f"{trait}, loves {p['favorite']}")
         streak = p["streak"]["count"]
         extra = f" | {streak}-day streak" if streak > 1 else ""
@@ -417,6 +787,12 @@ class Scene:
 
         if self.overlay == "catch":
             self._draw_catch(scr, cols)
+        elif self.overlay == "memory":
+            self._draw_memory(scr, cols)
+        elif self.overlay == "moles":
+            self._draw_moles(scr, cols)
+        elif self.overlay == "seek":
+            self._draw_seek(scr, cols)
         elif self.overlay:
             self._draw_overlay(scr, cols)
         else:
@@ -429,9 +805,14 @@ class Scene:
                 self._draw_pet(scr)
             else:
                 self._grave(scr, cols)
+            self._draw_extras(scr, cols)
             for x, y, ch, _, _, col, _ in self.parts:
                 put(scr, int(y), int(x), ch, self.attr(col))
             self._panel(scr, cols)
+        if self.trans > 0:                         # wipe: reveal the new screen left to right
+            edge = cols * (TRANS_FRAMES - self.trans) // TRANS_FRAMES
+            for row in range(TOP, MSG_ROW):
+                put(scr, row, edge, " " * (cols - edge))
         if self.msg_ttl > 0:
             put(scr, MSG_ROW, 1, self.msg, self.attr("white", True))
         if not self.overlay:                       # menus and games show their own keys
@@ -439,50 +820,86 @@ class Scene:
             put(scr, HELP_ROW + 1, 1, "b:shop w:hat i:about h:history q:quit")
         scr.refresh()
 
+    def _draw_extras(self, scr, cols):
+        """Lightning, butterfly, parcel and the lost toy."""
+        if self.bolt:
+            x, ttl = self.bolt
+            for i, row in enumerate(range(TOP, GROUND)):
+                put(scr, row, x + (i % 2), "/" if i % 2 == 0 else "\\", self.attr("yellow", True))
+            if ttl > 4:                            # flash
+                put(scr, TOP, 1, "~" * (cols - 2), self.attr("white", True))
+        if self.butterfly:
+            bx, by, _, _ = self.butterfly
+            put(scr, int(by) + (self.tick // 3) % 2, int(bx), "}{" if self.tick % 4 < 2 else "><",
+                self.attr("magenta", True))
+        if self.parcel:
+            px, py, _ = self.parcel
+            put(scr, int(py), px, "[=]", self.attr("yellow", True))
+        if self.pet["lost_toy"]:
+            put(scr, GROUND - 1, int(cols * LOST_TOY_AT), "?", self.attr("cyan"))
+
     def _sky(self, scr, cols):
         clear = self.weather == "clear"
+        hour = time.localtime().tm_hour + time.localtime().tm_min / 60
         if self.is_night():
             if self.weather not in ("rainy", "snowy"):
                 for i, (fx, fy) in enumerate(self.stars):
                     ch = "*" if (self.tick // 7 + i) % 5 == 0 else "."
                     put(scr, TOP + int(fy * 4), 1 + int(fx * (cols - 3)), ch, self.attr("yellow"))
+                frac = ((hour - 18) % 24) / 12
+                mx = 2 + int(min(1.0, frac) * (cols - 12))
+                for i, l in enumerate(MOON_ART):
+                    put(scr, TOP + i, mx, l, self.attr("white", True))
         elif clear:
+            frac = min(1.0, max(0.0, (hour - 6) / 12))
+            sx = 2 + int(frac * (cols - 12))
+            sy = round(2 * (2 * abs(frac - 0.5)) ** 2)
+            col = "red" if frac < 0.1 or frac > 0.9 else "yellow"
             for i, l in enumerate([" \\|/ ", "-(O)-", " /|\\ "]):
-                put(scr, TOP + i, cols - 9, l, self.attr("yellow", True))
+                put(scr, TOP + sy + i, sx, l, self.attr(col, True))
+        glow = "yellow" if int(hour) in (6, 7, 18, 19) else "white"
         clouds = [int(self.cloud_x) - 8]
         if not clear:
             clouds.append(int((self.cloud_x * 0.7 + cols // 2) % (cols + 12)) - 8)
         for cx in clouds:
-            put(scr, TOP + 1, cx, " .--. ", self.attr("white"))
-            put(scr, TOP + 2, cx, "(____)", self.attr("white"))
+            put(scr, TOP + 1, cx, " .--. ", self.attr(glow))
+            put(scr, TOP + 2, cx, "(____)", self.attr(glow))
 
     def _ground(self, scr, cols):
         color = {"winter": "white", "autumn": "yellow"}.get(self.season, "green")
-        put(scr, GROUND, 1, "".join(self.grass[x % len(self.grass)] for x in range(cols - 2)),
-            self.attr(color))
+        bold = self.season in ("spring", "summer")
+        row = "".join(self.grass[x % len(self.grass)] for x in range(cols - 2))
+        if self.snow >= 1:
+            row = "".join("~_.-"[(x * 7 + 3) % 4] for x in range(cols - 2))
+        put(scr, GROUND, 1, row, self.attr("white" if self.snow >= 1 else color, bold))
+        if self.snow >= 2:
+            for frac in (0.06, 0.44, 0.93):
+                put(scr, GROUND - 1, int(frac * cols), ".-.", self.attr("white", True))
         flowers = {"spring": ((0.08, "@", "magenta"), (0.22, "@", "yellow"), (0.45, "*", "red"),
                               (0.78, "@", "magenta"), (0.92, "*", "yellow")),
                    "summer": ((0.13, "@", "red"), (0.40, "*", "magenta"), (0.85, "@", "yellow")),
                    }.get(self.season, ())
-        for frac, ch, col in flowers:
-            put(scr, GROUND - 1, int(frac * cols), ch, self.attr(col, True))
+        if self.snow < 1:
+            for frac, ch, col in flowers:
+                put(scr, GROUND - 1, int(frac * cols), ch, self.attr(col, True))
 
     def _decor(self, scr, cols):
         p = self.pet
         if P.has(p, "tunnel"):
-            put(scr, GROUND - 2, int(cols * 0.30), " .---. ", self.attr("white"))
-            put(scr, GROUND - 1, int(cols * 0.30), "/_____\\", self.attr("white"))
+            for i, l in enumerate(TUNNEL_ART):
+                put(scr, GROUND - 3 + i, int(cols * TUNNEL_AT), l, self.attr("white"))
         if P.has(p, "hay bale"):
-            put(scr, GROUND - 1, int(cols * 0.68), "[###]", self.attr("yellow", True))
+            for i, l in enumerate(HAY_ART):
+                put(scr, GROUND - 2 + i, int(cols * HAY_AT), l, self.attr("yellow", True))
         if P.has(p, "ball"):
             put(scr, GROUND - 1, int(cols * 0.52), "o", self.attr("red", True))
         if P.has(p, "chew toy"):
             put(scr, GROUND - 1, int(cols * 0.58), "(o)", self.attr("cyan", True))
 
     def _bunny(self, scr, x, hop, direction, face, stage, ears="normal", color="white",
-               hat=None, twitch=False, flop=False):
+               hat=None, twitch=False, flop=False, pose=None):
         """Draw one rabbit standing on the ground. Returns (top_row, width)."""
-        lines = flopped(face) if flop else sprite(stage, face, twitch, ears)
+        lines = flopped(face) if flop else sprite(stage, face, twitch, ears, pose)
         if direction < 0:
             lines = mirror(lines)
         sw = max(len(l) for l in lines)
@@ -500,13 +917,36 @@ class Scene:
 
     def _draw_pet(self, scr):
         p, anim, me = self.pet, self.anim, self.me
+        if self.hide > 0:                          # inside the tunnel, just peeking out
+            tx = int(self.w * TUNNEL_AT)
+            put(scr, GROUND - 1, tx + 3, "o.o" if self.tick % 20 > 2 else "-.-", self.attr("white", True))
+            return
         name = anim[0] if anim else None
         face = ANIM_FACES.get(name) or FACES[P.mood(p)]
         if name == "eat" and (anim[1] // 2) % 2 == 0:
             face = face[0] + "w" + face[2]
-        twitch = me.mode == "idle" and not anim and not p["sleeping"] and self.tick % 40 < 3
-        y0, sw = self._bunny(scr, me.x, me.hop, me.dir, face, p["stage"], hat=p["hat"],
-                             twitch=twitch, flop=name == "flop")
+        if name == "wiggle":
+            face = face[0] + ("," if anim[1] % 2 else ".") + face[2]
+        idle = me.mode == "idle" and not anim and not p["sleeping"]
+        twitch = False
+        if idle and self.tick % 40 < 3:
+            twitch = True
+        elif idle and self.tick % 53 < 2:
+            twitch = "r"
+        pose = None
+        if name == "stretch":
+            pose = "stretch" if p["stage"] != "kit" else None
+        elif me.squash:
+            pose = "crouch"
+        elif (p["sleeping"] or (idle and p["energy"] < 25)) and p["stage"] != "kit":
+            pose = "loaf"
+        elif P.mood(p) in ("unhappy", "sick"):
+            pose = "droop"
+        x = me.x
+        if name == "tremble" and anim[1] % 2:
+            x += 1
+        y0, sw = self._bunny(scr, x, me.hop, me.dir, face, p["stage"], hat=p["hat"],
+                             twitch=twitch, flop=name == "flop", pose=pose)
         if name == "eat":
             k = max(1, 3 - anim[1] * 3 // anim[2])      # carrot shrinks as it's eaten
             if me.dir > 0:
@@ -522,7 +962,8 @@ class Scene:
             face = "^.^"
         else:
             face = "o.o"
-        self._bunny(scr, fw.x, fw.hop, fw.dir, face, "adult", ears="lop", color="magenta")
+        self._bunny(scr, fw.x, fw.hop, fw.dir, face, "adult", ears="lop", color="magenta",
+                    pose="crouch" if fw.squash else None)
 
     def _grave(self, scr, cols):
         inner = max(5, min(len(self.pet["name"]) + 2, 20))
@@ -554,15 +995,81 @@ class Scene:
             v = p[key]
             fill = round(v / 100 * barw)
             color = "green" if v >= 50 else "yellow" if v >= 20 else "red"
+            low_blink = v < P.LOW and (self.tick // 4) % 2 == 0
             put(scr, STATS_ROW + i, 1, f"{label:<12}[")
-            put(scr, STATS_ROW + i, 14, "#" * fill + "-" * (barw - fill), self.attr(color))
+            put(scr, STATS_ROW + i, 14, "#" * fill + "-" * (barw - fill),
+                self.attr(color) | (curses.A_REVERSE if low_blink else 0))
             put(scr, STATS_ROW + i, 14 + barw, f"] {v:3.0f}")
+            if key in self.deltas:
+                d = self.deltas[key][0]
+                put(scr, STATS_ROW + i, 14 + barw + 6, f"{d:+.0f}",
+                    self.attr("green" if d > 0 else "red", True))
 
     # --- drawing: full-screen overlays and games ---
+    def _draw_ground_strip(self, scr, cols):
+        put(scr, GROUND, 1, "".join(self.grass[x % len(self.grass)] for x in range(cols - 2)),
+            self.attr("green"))
+
+    def _draw_memory(self, scr, cols):
+        g, p = self.game, self.pet
+        title, lines = self._memory_lines()
+        put(scr, TOP, 1, title, self.attr("white", True))
+        put(scr, TOP + 2, 1, lines[2], self.attr("white", True))
+        put(scr, TOP + 4, 1, lines[4])
+        self._draw_ground_strip(scr, cols)
+        for i in range(g.SPOTS):
+            lit = g.lit == i
+            mat = f"[##{i + 1}##]" if lit else f"[__{i + 1}__]"
+            put(scr, GROUND, self._slot_x(i, 7), mat, self.attr("yellow" if lit else "white", lit))
+        self._bunny(scr, self.mem_x, self.mem_hop, 1, self.mem_face, p["stage"], hat=p["hat"])
+        for x, y, ch, _, _, col, _ in self.parts:
+            put(scr, int(y), int(x), ch, self.attr(col))
+
+    def _draw_moles(self, scr, cols):
+        g = self.game
+        title, lines = self._mole_lines()
+        put(scr, TOP, 1, title, self.attr("white", True))
+        put(scr, TOP + 2, 1, lines[3])
+        self._draw_ground_strip(scr, cols)
+        for i in range(g.HOLES):
+            x = self._slot_x(i, 7)
+            up = i in g.up
+            if up:
+                put(scr, GROUND - 3, x + 1, ",---,", self.attr("yellow", True))
+                put(scr, GROUND - 2, x + 1, "(o.o)", self.attr("yellow", True))
+            put(scr, GROUND - 1, x, f"(__{i + 1}__)", self.attr("white", up))
+        for x, y, ch, _, _, col, _ in self.parts:
+            put(scr, int(y), int(x), ch, self.attr(col))
+
+    def _draw_seek(self, scr, cols):
+        g, p = self.game, self.pet
+        if self.reveal > 0:
+            title = f"Found {p['name']}!" if g.found else f"{p['name']} was here all along..."
+        else:
+            title = f"Where is {p['name']} hiding?   (guess {len(g.tried) + 1} of {g.GUESSES})"
+        put(scr, TOP, 1, title, self.attr("white", True))
+        put(scr, TOP + 2, 1, "any key to continue" if self.reveal > 0
+            else "1-4: look there    q or Esc: stop")
+        if g.tried and self.reveal == 0:
+            put(scr, TOP + 3, 1, self.game_msg)
+        self._draw_ground_strip(scr, cols)
+        for i, (art, color) in enumerate(SEEK_ART):
+            x = self._slot_x(i, 9)
+            for j, line in enumerate(art):
+                put(scr, GROUND - len(art) + j, x, line, self.attr(color, True))
+            label = "(empty)" if i in g.tried and i != g.hidden else f"[{i + 1}]"
+            put(scr, GROUND + 1, x + (9 - len(label)) // 2, label, self.attr("white"))
+        if self.reveal > 0:
+            x = self._slot_x(g.hidden, 9)
+            hop = 2 if SEEK_REVEAL - self.reveal < 8 else 1
+            self._bunny(scr, x + 1, hop, 1, "^.^" if g.found else "o.o", p["stage"], hat=p["hat"])
+
     def _draw_overlay(self, scr, cols):
         p = self.pet
         title, lines = {"shop": self._shop_lines, "about": lambda: self._about_lines(cols),
-                        "play": self._play_lines, "paws": self._paws_lines}[self.overlay]()
+                        "play": self._play_lines, "paws": self._paws_lines,
+                        "memory": self._memory_lines, "seek": self._seek_lines,
+                        "moles": self._mole_lines, "hilo": self._hilo_lines}[self.overlay]()
         put(scr, TOP, 1, title, self.attr("white", True))
         for i, line in enumerate(lines[: MSG_ROW - TOP - 2]):
             put(scr, TOP + 2 + i, 1, line[: cols - 2])
@@ -589,7 +1096,44 @@ class Scene:
             "1  Free play      hop around and do a binky",
             "2  Carrot catch   catch carrots, dodge the rotten ones",
             "3  Which paw?     guess where the treat is hiding",
+            "4  Memory hops    repeat the pattern of hops",
+            "5  Hide and seek  find where she's hiding",
+            "6  Mole bonk      bonk the moles as they pop up",
+            "7  Higher/lower   guess the next number",
             "", "p, q or Esc to cancel"]
+
+    def _memory_lines(self):
+        g = self.game
+        boxes = []
+        for i in range(g.SPOTS):
+            boxes.append("[ # ]" if g.lit == i else f"[ {i + 1} ]")
+        prompt = ("Watch..." if g.phase == "show"
+                  else f"Your turn! ({g.pos + 1} of {len(g.sequence)})")
+        return f"Memory hops   (patterns repeated: {g.rounds})", [
+            "   ".join(boxes), "", prompt, "", "1-4: repeat the hops    q or Esc: stop"]
+
+    def _seek_lines(self):
+        g, name = self.game, self.pet["name"]
+        spots = [f"{i + 1}  {s}" + ("  (empty)" if i in g.tried else "")
+                 for i, s in enumerate(g.SPOTS)]
+        return f"Where is {name} hiding?   (guess {len(g.tried) + 1} of {g.GUESSES})", spots + [
+            "", self.game_msg, "", "1-4: look there    q or Esc: stop"]
+
+    def _mole_lines(self):
+        g = self.game
+        holes = ["(^.^)" if i in g.up else "(___)" for i in range(g.HOLES)]
+        keys = [f"  {i + 1}  " for i in range(g.HOLES)]
+        return f"Score {g.score}   Time {g.seconds_left}s", [
+            "  ".join(holes), "  ".join(keys), "", "1-4: bonk the mole    q or Esc: stop"]
+
+    def _hilo_lines(self):
+        g = self.game
+        return f"Higher or lower?   (round {min(g.round + 1, g.ROUNDS)} of {g.ROUNDS})", [
+            f"The number is {g.current} (1-10). Will the next one be...", "",
+            "1, h or up arrow:    higher (a tie counts)",
+            "2, l or down arrow:  lower (a tie counts)",
+            "q or Esc:            stop playing",
+            "", self.game_msg, f"Correct so far: {g.wins}"]
 
     def _paws_lines(self):
         g = self.game
@@ -611,7 +1155,7 @@ class Scene:
                   f"{P.fmt_hours_long(max(0.0, (time.time() - p['friend']['arrived']) / 3600))}."
                   if p["friend"] else
                   f"No friend yet. Wild rabbits visit once {w['sub']} trust{w['s']} you.")
-        owned = [f"{n} x{c}" if P.ITEMS[n][0] == "consumable" else n
+        owned = [f"{n} x{c}" if P.ITEMS.get(n, ("hat",))[0] == "consumable" else n
                  for n, c in p["inventory"].items() if c > 0]
         found = [f"{n} x{c}" if c > 1 else n for n, c in p["collection"].items()]
         meals = [f"{n} x{c}" if c > 1 else n for n, c in Counter(p["meals"]).most_common()]
@@ -629,6 +1173,10 @@ class Scene:
             f"Wearing: {p['hat'] or 'nothing'}.  You own: {', '.join(owned) or 'nothing yet'}.",
             f"Found so far: {', '.join(found) or nothing_found}.",
             f"Mini-game coins today: {earned}/{P.GAME_COIN_CAP}.",
+            "Sets: " + ", ".join(
+                f"{label} {sum(1 for t in things if p['collection'].get(t))}/{len(things)}"
+                + (" (done)" if key in p["sets_done"] else "")
+                for key, (label, things, _, _) in P.COLLECTION_SETS.items()) + ".",
         ]
         lines = []
         for para in paras:
